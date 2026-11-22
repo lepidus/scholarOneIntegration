@@ -39,7 +39,9 @@ class GoXmlBuilder
         $documentVersionNode->setAttribute('attempt-submit', 'N');
         $goNode->appendChild($documentVersionNode);
 
-        $dom->save($filePath);
+        if (!$dom->save($filePath)) {
+            throw new \RuntimeException('Could not write the ScholarOne go.xml file.');
+        }
     }
 
     private function createHeaderNode($dom)
@@ -68,7 +70,8 @@ class GoXmlBuilder
         foreach ($files as $fileName) {
             $fileNode = $dom->createElement('file-name');
             $packageNode->appendChild($fileNode);
-            $nameNode = $dom->createElement('name', $fileName);
+            $nameNode = $dom->createElement('name');
+            $nameNode->appendChild($dom->createTextNode($fileName));
             $fileNode->appendChild($nameNode);
         }
 

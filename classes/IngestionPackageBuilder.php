@@ -2,14 +2,14 @@
 
 namespace APP\plugins\generic\scholarOneIntegration\classes;
 
-use PKP\config\Config;
 use APP\submission\Submission;
-use APP\plugins\generic\scholarOneIntegration\classes\MetadataXmlBuilder;
-use APP\plugins\generic\scholarOneIntegration\classes\GoXmlBuilder;
+use FilesystemIterator;
+use PKP\config\Config;
+use RuntimeException;
+use ZipArchive;
 
 class IngestionPackageBuilder
 {
-    public const PACKAGE_DIR_SUFFIX = '/tmp/ingestion_package_submission_';
     public const ARCHIVE_FILE_NAME = 'archive_file.zip';
     public const GO_XML_NAME = 'go.xml';
     public const METADATA_XML_NAME = 'metadata.xml';
@@ -18,6 +18,7 @@ class IngestionPackageBuilder
     private $journalShortName;
     private $submission;
     private $galleys;
+    private ?string $packageDir = null;
 
     public function __construct(string $clientKey, string $journalShortName)
     {
@@ -37,66 +38,78 @@ class IngestionPackageBuilder
 
     public function getPackageDir(): string
     {
-        return self::PACKAGE_DIR_SUFFIX . $this->submission->getId();
+        if ($this->packageDir === null) {
+            $path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'scholarone-' . bin2hex(random_bytes(16));
+            if (!mkdir($path, 0700)) {
+                throw new RuntimeException('Could not create the ScholarOne package directory.');
+            }
+            $this->packageDir = $path;
+        }
+        return $this->packageDir;
     }
 
     public function cleanPackageDirectory(): void
     {
-        $packageDir = $this->getPackageDir();
-        if (is_dir($packageDir)) {
-            array_map('unlink', glob("$packageDir/*.*"));
-            rmdir($packageDir);
+        if ($this->packageDir === null) {
+            return;
+        }
+        foreach (new FilesystemIterator($this->packageDir) as $file) {
+            unlink($file->getPathname());
+        }
+        if (rmdir($this->packageDir)) {
+            $this->packageDir = null;
         }
     }
 
     public function buildIngestionPackage(): bool
     {
-        $packageDir = $this->getPackageDir();
-        mkdir($packageDir);
+        $this->cleanPackageDirectory();
+        $built = false;
+        try {
+            $files = $this->extractsGalleysFiles();
+            if ($files === false) {
+                return false;
+            }
+            $packageDir = $this->getPackageDir();
+            $metadataXmlPath = $packageDir . DIRECTORY_SEPARATOR . self::METADATA_XML_NAME;
+            $metadata = new MetadataXmlBuilder($this->clientKey, $this->journalShortName);
+            $metadata->createMetadataXml($this->submission, $files, $metadataXmlPath);
 
-        $extractedFiles = $this->extractsGalleysFiles();
-        if ($extractedFiles === false) {
+            if (!$this->createArchiveFileZip($metadataXmlPath, $files)) {
+                return false;
+            }
+            $goXmlPath = $packageDir . DIRECTORY_SEPARATOR . self::GO_XML_NAME;
+            $go = new GoXmlBuilder($this->clientKey, $this->journalShortName);
+            $go->createGoXml($goXmlPath, self::ARCHIVE_FILE_NAME, $metadataXmlPath, $files);
+            foreach (array_merge([self::METADATA_XML_NAME], $files) as $file) {
+                if (!unlink($packageDir . DIRECTORY_SEPARATOR . $file)) {
+                    return false;
+                }
+            }
+            $built = true;
+            return true;
+        } catch (RuntimeException $error) {
+            error_log('ScholarOne Integration - Could not build the ingestion package.');
+            return false;
+        } finally {
+            if (!$built) {
+                $this->cleanPackageDirectory();
+            }
+        }
+    }
+
+    private function createArchiveFileZip(string $metadataXmlPath, array $files): bool
+    {
+        $packageDir = $this->getPackageDir();
+        $zip = new ZipArchive();
+        if ($zip->open($packageDir . DIRECTORY_SEPARATOR . self::ARCHIVE_FILE_NAME, ZipArchive::CREATE | ZipArchive::EXCL) !== true) {
             return false;
         }
-
-        $metadataXmlPath = $packageDir . DIRECTORY_SEPARATOR . self::METADATA_XML_NAME;
-        $metadataXmlBuilder = new MetadataXmlBuilder($this->clientKey, $this->journalShortName);
-        $metadataXmlBuilder->createMetadataXml($this->submission, $extractedFiles, $metadataXmlPath);
-
-        $this->createArchiveFileZip($metadataXmlPath, $extractedFiles);
-        $this->cleanMetadataXmlAndExtractedFiles($metadataXmlPath, $extractedFiles);
-
-        $archiveFilePath = $packageDir . DIRECTORY_SEPARATOR . self::ARCHIVE_FILE_NAME;
-        $goXmlPath = $packageDir . DIRECTORY_SEPARATOR . self::GO_XML_NAME;
-        $goXmlBuilder = new GoXmlBuilder($this->clientKey, $this->journalShortName);
-        $goXmlBuilder->createGoXml($goXmlPath, self::ARCHIVE_FILE_NAME, $metadataXmlPath, $extractedFiles);
-
-        return true;
-    }
-
-    private function createArchiveFileZip(string $metadataXmlPath, array $extractedFiles)
-    {
-        $packageDir = $this->getPackageDir();
-        $archiveFilePath = $packageDir . DIRECTORY_SEPARATOR . self::ARCHIVE_FILE_NAME;
-
-        $zip = new \ZipArchive();
-        $zip->open($archiveFilePath, \ZipArchive::CREATE);
-        $zip->addFile($metadataXmlPath, self::METADATA_XML_NAME);
-
-        foreach ($extractedFiles as $fileName) {
-            $filePath = $packageDir . DIRECTORY_SEPARATOR . $fileName;
-            $zip->addFile($filePath, $fileName);
+        $added = $zip->addFile($metadataXmlPath, self::METADATA_XML_NAME);
+        foreach ($files as $file) {
+            $added = $added && $zip->addFile($packageDir . DIRECTORY_SEPARATOR . $file, $file);
         }
-        $zip->close();
-    }
-
-    private function cleanMetadataXmlAndExtractedFiles(string $metadataXmlPath, array $extractedFiles)
-    {
-        $packageDir = $this->getPackageDir();
-        unlink($metadataXmlPath);
-        foreach ($extractedFiles as $fileName) {
-            unlink($packageDir . DIRECTORY_SEPARATOR . $fileName);
-        }
+        return $zip->close() && $added;
     }
 
     public function extractsGalleysFiles(): array|bool
@@ -106,29 +119,36 @@ class IngestionPackageBuilder
             return false;
         }
 
-        $packageDir = $this->getPackageDir();
-        $filesToExtract = [];
-
+        $files = [];
+        $usedNames = array_fill_keys([self::ARCHIVE_FILE_NAME, self::GO_XML_NAME, self::METADATA_XML_NAME], true);
         foreach ($this->galleys as $galley) {
-            $submissionFile = $galley->getFile();
-            $fileName = $submissionFile->getLocalizedData('name', $galley->getData('locale'));
-            $pathToExtract = $packageDir . DIRECTORY_SEPARATOR . $fileName;
-            $submissionFilePath = Config::getVar('files', 'files_dir') . DIRECTORY_SEPARATOR . $submissionFile->getData('path');
-
-            if (!file_exists($submissionFilePath)) {
-                error_log('ScholarOne Integration - File not found: ' . $submissionFilePath);
+            $file = $galley->getFile();
+            $name = $file ? $file->getLocalizedData('name', $galley->getData('locale')) : null;
+            if (!is_string($name) || $name === '' || $name === '.' || $name === '..'
+                || strpbrk($name, "/\\:") !== false || preg_match('/[\x00-\x1f\x7f]/', $name)) {
+                error_log('ScholarOne Integration - A galley has no usable package filename.');
                 return false;
             }
-
-            $filesToExtract[] = ['from' => $submissionFilePath, 'to' => $pathToExtract, 'name' => $fileName];
+            $source = Config::getVar('files', 'files_dir') . DIRECTORY_SEPARATOR . $file->getData('path');
+            if (!is_file($source)) {
+                error_log('ScholarOne Integration - Galley file not found.');
+                return false;
+            }
+            $candidate = $name;
+            for ($suffix = 2; isset($usedNames[strtolower($candidate)]); $suffix++) {
+                $candidate = $suffix . '-' . $name;
+            }
+            $usedNames[strtolower($candidate)] = true;
+            $files[$candidate] = $source;
         }
 
-        $extractedFiles = [];
-        foreach ($filesToExtract as $file) {
-            copy($file['from'], $file['to']);
-            $extractedFiles[] = $file['name'];
+        $dir = $this->getPackageDir();
+        foreach ($files as $name => $source) {
+            if (!copy($source, $dir . DIRECTORY_SEPARATOR . $name)) {
+                $this->cleanPackageDirectory();
+                return false;
+            }
         }
-
-        return $extractedFiles;
+        return array_map('strval', array_keys($files));
     }
 }

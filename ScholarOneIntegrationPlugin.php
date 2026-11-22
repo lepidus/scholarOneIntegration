@@ -92,56 +92,57 @@ class ScholarOneIntegrationPlugin extends GenericPlugin
         );
         $ingestionPackageBuilder->setSubmission($submission);
         $ingestionPackageBuilder->setGalleys($galleys);
-        $packageBuildingStatus = $ingestionPackageBuilder->buildIngestionPackage();
+        try {
+            $packageBuildingStatus = $ingestionPackageBuilder->buildIngestionPackage();
 
-        if (!$packageBuildingStatus) {
-            return;
-        }
+            if (!$packageBuildingStatus) {
+                return;
+            }
 
-        $packageDirectory = $ingestionPackageBuilder->getPackageDir();
-        $goXmlFile = $packageDirectory . DIRECTORY_SEPARATOR . IngestionPackageBuilder::GO_XML_NAME;
-        $archiveFile = $packageDirectory . DIRECTORY_SEPARATOR . IngestionPackageBuilder::ARCHIVE_FILE_NAME;
+            $packageDirectory = $ingestionPackageBuilder->getPackageDir();
+            $goXmlFile = $packageDirectory . DIRECTORY_SEPARATOR . IngestionPackageBuilder::GO_XML_NAME;
+            $archiveFile = $packageDirectory . DIRECTORY_SEPARATOR . IngestionPackageBuilder::ARCHIVE_FILE_NAME;
 
-        $s3Client = new ScholarOneS3Client(
-            $ingestionSettings['accessKey'],
-            $ingestionSettings['secretKey']
-        );
-        $s3Client->setClientKey($ingestionSettings['clientKey']);
+            $s3Client = new ScholarOneS3Client(
+                $ingestionSettings['accessKey'],
+                $ingestionSettings['secretKey']
+            );
+            $s3Client->setClientKey($ingestionSettings['clientKey']);
 
-        $okStatus = 200;
-        $depositStatusGoXml = $s3Client->depositFile($goXmlFile);
-        if ($depositStatusGoXml['statusCode'] != $okStatus) {
+            $okStatus = 200;
+            $depositStatusGoXml = $s3Client->depositFile($goXmlFile);
+            if ($depositStatusGoXml['statusCode'] != $okStatus) {
+                $this->writeToSubmissionEventLog(
+                    $submission,
+                    'plugins.generic.scholarOneIntegration.log.errorDepositingFile',
+                    [
+                        'filename' => IngestionPackageBuilder::GO_XML_NAME,
+                        'errorMessage' => $depositStatusGoXml['errorMessage']
+                    ]
+                );
+                return;
+            }
+
+            $depositStatusArchive = $s3Client->depositFile($archiveFile);
+            if ($depositStatusArchive['statusCode'] != $okStatus) {
+                $this->writeToSubmissionEventLog(
+                    $submission,
+                    'plugins.generic.scholarOneIntegration.log.errorDepositingFile',
+                    [
+                        'filename' => IngestionPackageBuilder::ARCHIVE_FILE_NAME,
+                        'errorMessage' => $depositStatusArchive['errorMessage']
+                    ]
+                );
+                return;
+            }
+
             $this->writeToSubmissionEventLog(
                 $submission,
-                'plugins.generic.scholarOneIntegration.log.errorDepositingFile',
-                [
-                    'filename' => IngestionPackageBuilder::GO_XML_NAME,
-                    'errorMessage' => $depositStatusGoXml['errorMessage']
-                ]
+                'plugins.generic.scholarOneIntegration.log.successfulDeposit'
             );
+        } finally {
             $ingestionPackageBuilder->cleanPackageDirectory();
-            return;
         }
-
-        $depositStatusArchive = $s3Client->depositFile($archiveFile);
-        if ($depositStatusArchive['statusCode'] != $okStatus) {
-            $this->writeToSubmissionEventLog(
-                $submission,
-                'plugins.generic.scholarOneIntegration.log.errorDepositingFile',
-                [
-                    'filename' => IngestionPackageBuilder::ARCHIVE_FILE_NAME,
-                    'errorMessage' => $depositStatusArchive['errorMessage']
-                ]
-            );
-            $ingestionPackageBuilder->cleanPackageDirectory();
-            return;
-        }
-
-        $this->writeToSubmissionEventLog(
-            $submission,
-            'plugins.generic.scholarOneIntegration.log.successfulDeposit'
-        );
-        $ingestionPackageBuilder->cleanPackageDirectory();
     }
 
     private function getIngestionSettings(int $contextId): array

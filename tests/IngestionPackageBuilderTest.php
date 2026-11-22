@@ -1,6 +1,5 @@
 <?php
 
-use ZipArchive;
 use PKP\tests\DatabaseTestCase;
 use APP\submission\Submission;
 use APP\publication\Publication;
@@ -19,6 +18,7 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
     private $journalShortName = 'lepiduspreprints';
     private $submission;
     private $galley;
+    private $builder;
 
     public function setUp(): void
     {
@@ -26,18 +26,16 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         $this->submission = $this->createSubmission();
         $this->galley = $this->createSubmissionGalley();
         $this->createSubmissionKeywords();
+        $this->builder = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
+        $this->builder->setSubmission($this->submission);
+        $this->builder->setGalleys([$this->galley]);
     }
 
     public function tearDown(): void
     {
-        parent::tearDown();
-
+        $this->builder->cleanPackageDirectory();
         $this->deleteSubmissionKeywords();
-
-        $packageDir = IngestionPackageBuilder::PACKAGE_DIR_SUFFIX.$this->submission->getId();
-        if (is_dir($packageDir)) {
-            rmdir($packageDir);
-        }
+        parent::tearDown();
     }
 
     private function createSubmissionGalley()
@@ -70,14 +68,8 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
 
     public function testExtractsGalleysFiles(): void
     {
-        $packageDir = IngestionPackageBuilder::PACKAGE_DIR_SUFFIX.$this->submission->getId();
-        mkdir($packageDir);
-
-        $ingestionPackageBuilder = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
-        $ingestionPackageBuilder->setSubmission($this->submission);
-        $ingestionPackageBuilder->setGalleys([$this->galley]);
-        $extractedFiles = $ingestionPackageBuilder->extractsGalleysFiles([$this->galley]);
-
+        $extractedFiles = $this->builder->extractsGalleysFiles();
+        $packageDir = $this->builder->getPackageDir();
         $submissionFile = $this->galley->getFile();
         $expectedFilePath = $packageDir . DIRECTORY_SEPARATOR . $submissionFile->getData('name', $this->locale);
 
@@ -85,27 +77,21 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         $this->assertFileExists($expectedFilePath);
         $this->assertFileEquals(__DIR__.'/fixtures/dummy.pdf', $expectedFilePath);
 
-        unlink($expectedFilePath);
+        self::assertSame(0700, fileperms($packageDir) & 0777);
     }
 
     public function testGalleysExtractionWithNoGalleys(): void
     {
-        $ingestionPackageBuilder = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
-        $ingestionPackageBuilder->setGalleys([]);
-        $extractedFiles = $ingestionPackageBuilder->extractsGalleysFiles();
-
-        $this->assertFalse($extractedFiles);
+        $this->builder->setGalleys([]);
+        $this->assertFalse($this->builder->extractsGalleysFiles());
     }
 
     public function testBuildsIngestionPackage(): void
     {
-        $ingestionPackageBuilder = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
-        $ingestionPackageBuilder->setSubmission($this->submission);
-        $ingestionPackageBuilder->setGalleys([$this->galley]);
-        $buildStatus = $ingestionPackageBuilder->buildIngestionPackage();
-        $packageDir = IngestionPackageBuilder::PACKAGE_DIR_SUFFIX.$this->submission->getId();
-
-        $this->assertTrue($buildStatus);
+        $fileName = 'Manuscrito & revisão.pdf';
+        $this->galley->getFile()->setData('name', $fileName, $this->locale);
+        $this->assertTrue($this->builder->buildIngestionPackage());
+        $packageDir = $this->builder->getPackageDir();
         $this->assertDirectoryExists($packageDir);
 
         $goFilePath = $packageDir . DIRECTORY_SEPARATOR . IngestionPackageBuilder::GO_XML_NAME;
@@ -117,25 +103,54 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         $this->assertTrue($zip->open($archiveFilePath));
         $this->assertEquals(2, $zip->numFiles);
         $this->assertNotFalse($zip->locateName(IngestionPackageBuilder::METADATA_XML_NAME));
-        $this->assertNotFalse($zip->locateName('documento_principal_1234.pdf'));
+        $this->assertSame(file_get_contents(__DIR__ . '/fixtures/dummy.pdf'), $zip->getFromName($fileName));
+        $metadata = new DOMDocument();
+        $metadata->loadXML($zip->getFromName(IngestionPackageBuilder::METADATA_XML_NAME));
+        self::assertSame($fileName, $metadata->getElementsByTagName('supplementary-material')->item(0)->getAttribute('xlink:href'));
         $zip->close();
 
-        unlink($goFilePath);
-        unlink($archiveFilePath);
+        $go = new DOMDocument();
+        $go->load($goFilePath);
+        self::assertSame($fileName, $go->getElementsByTagName('name')->item(0)->textContent);
     }
 
-    public function testCleansUpPackageDirectory(): void
+    public function testConcurrentPackagesForOneSubmissionHaveIndependentLifetimes(): void
     {
-        $ingestionPackageBuilder = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
-        $ingestionPackageBuilder->setSubmission($this->submission);
-        $ingestionPackageBuilder->setGalleys([$this->galley]);
-        $buildStatus = $ingestionPackageBuilder->buildIngestionPackage();
-        $packageDir = IngestionPackageBuilder::PACKAGE_DIR_SUFFIX.$this->submission->getId();
+        self::assertTrue($this->builder->buildIngestionPackage());
+        $firstDir = $this->builder->getPackageDir();
+        $other = new IngestionPackageBuilder($this->clientKey, $this->journalShortName);
+        $other->setSubmission($this->submission);
+        $other->setGalleys([$this->galley]);
+        try {
+            self::assertTrue($other->buildIngestionPackage());
+            $otherDir = $other->getPackageDir();
+            self::assertNotSame($firstDir, $otherDir);
+            $this->builder->cleanPackageDirectory();
+            self::assertDirectoryDoesNotExist($firstDir);
+            self::assertFileExists($otherDir . '/' . IngestionPackageBuilder::ARCHIVE_FILE_NAME);
+        } finally {
+            $other->cleanPackageDirectory();
+        }
+    }
 
-        $this->assertTrue($buildStatus);
-        $this->assertDirectoryExists($packageDir);
+    public function testNonComponentNamesAbortBeforeCopyingGalleys(): void
+    {
+        $this->galley->getFile()->setData('name', 'Part A/Introduction.pdf', $this->locale);
+        self::assertFalse($this->builder->extractsGalleysFiles());
+        self::assertSame(['.', '..'], scandir($this->builder->getPackageDir()));
+        self::assertFalse($this->builder->buildIngestionPackage());
+    }
 
-        $ingestionPackageBuilder->cleanPackageDirectory();
-        $this->assertDirectoryDoesNotExist($packageDir);
+    public function testDuplicateAndReservedNamesKeepDistinctEntries(): void
+    {
+        $this->galley->getFile()->setData('name', 'go.xml', $this->locale);
+        $this->builder->setGalleys([$this->galley, $this->galley]);
+        self::assertTrue($this->builder->buildIngestionPackage());
+        $zip = new ZipArchive();
+        self::assertTrue($zip->open($this->builder->getPackageDir() . '/' . IngestionPackageBuilder::ARCHIVE_FILE_NAME));
+        self::assertSame(3, $zip->numFiles);
+        self::assertNotFalse($zip->locateName('2-go.xml'));
+        self::assertNotFalse($zip->locateName('3-go.xml'));
+        $zip->close();
     }
 }
