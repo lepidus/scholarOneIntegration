@@ -88,8 +88,9 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
 
     public function testBuildsIngestionPackage(): void
     {
-        $fileName = 'Manuscrito & revisão.pdf';
-        $this->galley->getFile()->setData('name', $fileName, $this->locale);
+        $editorialName = 'Resumo: resultados & revisão.pdf';
+        $fileName = 'Resumo- resultados & revisão.pdf';
+        $this->galley->getFile()->setData('name', $editorialName, $this->locale);
         $this->assertTrue($this->builder->buildIngestionPackage());
         $packageDir = $this->builder->getPackageDir();
         $this->assertDirectoryExists($packageDir);
@@ -112,6 +113,7 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         $go = new DOMDocument();
         $go->load($goFilePath);
         self::assertSame($fileName, $go->getElementsByTagName('name')->item(0)->textContent);
+        self::assertSame($editorialName, $this->galley->getFile()->getData('name', $this->locale));
     }
 
     public function testConcurrentPackagesForOneSubmissionHaveIndependentLifetimes(): void
@@ -152,5 +154,18 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         self::assertNotFalse($zip->locateName('2-go.xml'));
         self::assertNotFalse($zip->locateName('3-go.xml'));
         $zip->close();
+    }
+
+    public function testNormalizedNamesThatMatchKeepDistinctEntries(): void
+    {
+        $this->galley->getFile()->setData('name', 'Resumo: resultados.pdf', $this->locale);
+        $otherGalley = $this->createSubmissionGalley();
+        $otherGalley->getFile()->setData('name', 'Resumo- resultados.pdf', $this->locale);
+        $this->builder->setGalleys([$this->galley, $otherGalley]);
+
+        self::assertSame(
+            ['Resumo- resultados.pdf', '2-Resumo- resultados.pdf'],
+            $this->builder->extractsGalleysFiles()
+        );
     }
 }
