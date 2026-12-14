@@ -49,5 +49,8 @@ msgstr "La clave secreta para el bucket S3 de Integración de Envíos"
 msgid "plugins.generic.scholarOneIntegration.log.errorDepositingFile"
 msgstr "Error al depositar el archivo {$filename} en ScholarOne. El mensaje devuelto fue: {$errorMessage}"
 
+msgid "plugins.generic.scholarOneIntegration.log.errorBuildingPackage"
+msgstr "El envío no fue depositado en ScholarOne porque no se pudo generar el paquete. Verifique que todas las composiciones tengan un archivo con un nombre válido."
+
 msgid "plugins.generic.scholarOneIntegration.log.successfulDeposit"
 msgstr "La submisión fue depositada exitosamente en ScholarOne"

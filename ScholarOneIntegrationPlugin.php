@@ -96,6 +96,10 @@ class ScholarOneIntegrationPlugin extends GenericPlugin
             $packageBuildingStatus = $ingestionPackageBuilder->buildIngestionPackage();
 
             if (!$packageBuildingStatus) {
+                $this->writeToSubmissionEventLog(
+                    $submission,
+                    'plugins.generic.scholarOneIntegration.log.errorBuildingPackage'
+                );
                 return;
             }
 
