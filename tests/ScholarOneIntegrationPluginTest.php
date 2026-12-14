@@ -15,10 +15,11 @@ class ScholarOneIntegrationPluginTest extends DatabaseTestCase
     private $contextId = 1;
     private $plugin;
     private $originalRequest;
+    private $submissionId;
 
     protected function getAffectedTables(): array
     {
-        return ['plugin_settings', 'event_log', 'event_log_settings', 'submissions'];
+        return ['plugin_settings', 'event_log', 'event_log_settings'];
     }
 
     public function setUp(): void
@@ -41,6 +42,9 @@ class ScholarOneIntegrationPluginTest extends DatabaseTestCase
     public function tearDown(): void
     {
         Registry::set('request', $this->originalRequest);
+        if ($this->submissionId) {
+            Repo::submission()->dao->deleteById($this->submissionId);
+        }
         parent::tearDown();
     }
 
@@ -64,7 +68,8 @@ class ScholarOneIntegrationPluginTest extends DatabaseTestCase
             'locale' => 'en',
             'dateLastActivity' => Core::getCurrentDate(),
         ]);
-        $submission->setId(Repo::submission()->dao->insert($submission));
+        $this->submissionId = Repo::submission()->dao->insert($submission);
+        $submission->setId($this->submissionId);
         $publicationWithoutGalleys = Repo::publication()->newDataObject([
             'id' => 999999,
             'submissionId' => $submission->getId(),
