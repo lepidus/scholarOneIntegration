@@ -8,7 +8,7 @@
 <version>
 	<application>scholarOneIntegration</application>
 	<type>plugins.generic</type>
-	<release>1.0.0.0</release>
+	<release>1.0.0.1</release>
 	<date>2026-12-14</date>
 	<lazy-load>1</lazy-load>
 	<class>ScholarOneIntegrationPlugin</class>
