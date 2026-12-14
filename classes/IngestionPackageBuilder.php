@@ -124,8 +124,10 @@ class IngestionPackageBuilder
         foreach ($this->galleys as $galley) {
             $file = $galley->getFile();
             $name = $file ? $file->getLocalizedData('name', $galley->getData('locale')) : null;
-            if (!is_string($name) || $name === '' || $name === '.' || $name === '..'
-                || strpbrk($name, "/\\") !== false || preg_match('/[\x00-\x1f\x7f]/', $name)) {
+            if (is_string($name)) {
+                $name = preg_replace('/[\/\\\\:\x00-\x1f\x7f]/', '-', $name);
+            }
+            if (!is_string($name) || $name === '' || $name === '.' || $name === '..') {
                 error_log('ScholarOne Integration - A galley has no usable package filename.');
                 return false;
             }
@@ -134,8 +136,6 @@ class IngestionPackageBuilder
                 error_log('ScholarOne Integration - Galley file not found.');
                 return false;
             }
-            // Keep editorial punctuation in OPS and use a compatible name inside the package.
-            $name = str_replace(':', '-', $name);
             $candidate = $name;
             for ($suffix = 2; isset($usedNames[strtolower($candidate)]); $suffix++) {
                 $candidate = $suffix . '-' . $name;

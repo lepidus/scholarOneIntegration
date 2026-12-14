@@ -135,11 +135,27 @@ class IngestionPackageBuilderTest extends DatabaseTestCase
         }
     }
 
-    public function testNonComponentNamesAbortBeforeCopyingGalleys(): void
+    public function testPathSeparatorsAndControlCharactersInNamesBecomeHyphens(): void
     {
-        $this->galley->getFile()->setData('name', 'Part A/Introduction.pdf', $this->locale);
+        $this->galley->getFile()->setData('name', "Part A/Intro\\duction\tv2.pdf", $this->locale);
+        $otherGalley = $this->createSubmissionGalley();
+        $otherGalley->getFile()->setData('name', '../escaped.pdf', $this->locale);
+        $this->builder->setGalleys([$this->galley, $otherGalley]);
+
+        self::assertSame(
+            ['Part A-Intro-duction-v2.pdf', '..-escaped.pdf'],
+            $this->builder->extractsGalleysFiles()
+        );
+        self::assertSame(
+            ['.', '..', '..-escaped.pdf', 'Part A-Intro-duction-v2.pdf'],
+            scandir($this->builder->getPackageDir())
+        );
+    }
+
+    public function testNamesWithoutUsableCharactersAbortBeforeCopyingGalleys(): void
+    {
+        $this->galley->getFile()->setData('name', '..', $this->locale);
         self::assertFalse($this->builder->extractsGalleysFiles());
-        self::assertSame(['.', '..'], scandir($this->builder->getPackageDir()));
         self::assertFalse($this->builder->buildIngestionPackage());
     }
 
