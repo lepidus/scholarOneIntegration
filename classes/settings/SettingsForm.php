@@ -7,7 +7,8 @@ use PKP\plugins\Plugin;
 use APP\core\Application;
 use APP\template\TemplateManager;
 use PKP\db\DAORegistry;
-use PKP\form\validation\FormValidator;
+use PKP\form\validation\FormValidatorCSRF;
+use PKP\form\validation\FormValidatorPost;
 use APP\plugins\generic\scholarOneIntegration\classes\APIKeyEncryption;
 
 class SettingsForm extends Form
@@ -38,6 +39,8 @@ class SettingsForm extends Form
             : 'settingsFormEmptySecret.tpl';
 
         parent::__construct($plugin->getTemplateResource($template));
+        $this->addCheck(new FormValidatorPost($this));
+        $this->addCheck(new FormValidatorCSRF($this));
     }
 
     public function initData()

@@ -39,7 +39,9 @@ class MetadataXmlBuilder
         $articleMeta = $this->createArticleMetaNode($dom, $submission, $files);
         $frontNode->appendChild($articleMeta);
 
-        $dom->save($xmlFilePath);
+        if (!$dom->save($xmlFilePath)) {
+            throw new \RuntimeException('Could not write the ScholarOne metadata.xml file.');
+        }
     }
 
     private function createJournalMetaNode($dom)
